@@ -1,0 +1,41 @@
+# Render the successful demos found by data_generation/eval_demos.py (data_generation/render_demos.py).
+
+# success_demo.jsonl written by eval_demos.py: only these demos are rendered.
+success_demos: /home/hongrui/codes/RoboEval/data_generation/demo_eval/success_demo.jsonl
+# One .npz per episode, plus render_log.jsonl and a copy of this config.
+output_dir: /home/hongrui/.cache/roboeval_render/joint_absolute
+
+workers: 16
+fps: 20                     # frame rate of the rendered episodes; must divide 500
+demos_per_variant: null     # pilot runs: render only the first N demos of each variant; null = all
+
+# Action written for each frame, matching examples/8_replay_to_lerobot.py (DemoConverter):
+#   joint_absolute  14 arm joint targets (rad) + 2 gripper commands
+#   joint_delta     change in arm joint targets since the previous frame + 2 gripper commands
+#   ee_absolute     per arm [x, y, z, rotation vector] (FK of the joint targets) + 2 gripper commands
+#   ee_delta        per arm [dx, dy, dz, delta rotation vector] + 2 gripper commands
+# Gripper commands are absolute in every mode (0 = open, 1 = closed).
+# The state follows the action space: current joint angles for joint_* modes, current EE pose
+# (same [x, y, z, rotation vector] representation) for ee_* modes, each followed by the 2 gripper openings.
+action_mode: joint_absolute
+
+# Drop frames before the demo's motion start (motion_start_step from eval_demos.py). Every step is
+# still simulated; only the idle frames are not saved.
+skip_idle: true
+
+# Cameras, as in examples/8_replay_to_lerobot.py: RGB only (no depth), 256x256, RoboEval's default mount
+# positions. pos [x, y, z] / quat [w, x, y, z] (relative to the camera's parent body) override the default;
+# null keeps it.
+cameras:
+  head:
+    resolution: [256, 256]
+    pos: null
+    quat: null
+  left_wrist:
+    resolution: [256, 256]
+    pos: null
+    quat: null
+  right_wrist:
+    resolution: [256, 256]
+    pos: null
+    quat: null

@@ -1,0 +1,32 @@
+demo_root: /home/hongrui/nas/dataset/roboeval/roboeval_demos/1.0.0/BimanualPanda
+output_dir: /home/hongrui/codes/RoboEval/data_generation/demo_eval
+
+# Task variants (RoboEval env class names = demo folder names); 
+# empty list = every variant under demo_root.
+tasks:
+  - CubeHandover
+  - CubeHandoverOrientation
+  - CubeHandoverPosition
+  - CubeHandoverPositionAndOrientation
+  - LiftPot
+  - LiftPotOrientation
+  - LiftPotPosition
+  - LiftPotPositionAndOrientation
+  - LiftTray
+  - LiftTrayOrientation
+  - LiftTrayPosition
+  - LiftTrayPositionAndOrientation
+  - PackBox
+  - PackBoxOrientation
+  - PackBoxPosition
+  - PackBoxPositionAndOrientation
+  - RotateValve
+  - RotateValvePosition
+  - RotateValvePositionAndOrientation
+workers: 16
+
+# Idle detection: motion starts at the first step where any arm joint target has moved more than
+# idle_threshold (rad) from the demo's first action, or a gripper command has changed by more than
+# gripper_change (open <-> close).
+idle_threshold: 1.0e-6   # effectively "any change"; the epsilon only absorbs floating-point noise
+gripper_change: 0.5
