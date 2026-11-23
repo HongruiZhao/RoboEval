@@ -4,12 +4,14 @@ Runs in the `roboeval` conda env (simulation, success checks, metrics, videos). 
 in a separate process in the `molmoact2` env (`molmoact2_policy_server.py`), which this script starts
 and talks to over a local socket, because the two envs' numpy / mujoco / gymnasium pins conflict.
 
-The policy was trained on absolute end-effector poses (see Molmoact2_RoboEval
-scripts/roboeval_dataset_generation/compute_ee_poses.py), so observations and actions follow that
-dataset exactly: 14-D [left xyz, left euler-xyz, right xyz, right euler-xyz, left grip, right grip],
-3 cameras at 256x256, 20 Hz control. RoboEval's forward kinematics and EE action mode use rotation vectors
-(since the upstream merge), so the state's rotations are converted rotation vector -> euler before they are
-sent to the policy, and the policy's euler rotations are converted back to rotation vectors before env.step.
+Observations and actions follow the training dataset (`dataset_root`). Its meta/roboeval_render.yaml, written
+by data_generation/render_demos.py and copied by convert_to_lerobot.py, gives the action mode, fps (= control
+frequency) and cameras. The env uses the matching RoboEval action mode (as in examples/2_convert_and_replay.py),
+so the policy's actions are passed to env.step unchanged:
+    joint_absolute / joint_delta   state: 14 arm joint angles + 2 gripper openings
+                                   action: 14 arm joint targets / their change + 2 gripper commands
+    ee_absolute / ee_delta         state: per arm [x, y, z, rotation vector] (FK) + 2 gripper openings
+                                   action: per arm [x, y, z, rotation vector] / its change + 2 gripper commands
 
 Usage (from the RoboEval repo root, `roboeval` env):
     MUJOCO_GL=egl python evaluation/eval_molmoact2.py --config evaluation/configs/molmoact2_roboeval.yaml
@@ -28,7 +30,6 @@ from pathlib import Path
 import imageio
 import numpy as np
 import yaml
-from scipy.spatial.transform import Rotation as R
 
 import roboeval.envs
 from roboeval.action_modes import JointPositionActionMode
@@ -38,22 +39,15 @@ from roboeval.utils.shared import find_class_in_module
 
 AUTHKEY = b"molmoact2-roboeval"
 SERVER_SCRIPT = Path(__file__).resolve().parent / "molmoact2_policy_server.py"
-CAMERAS = ("head", "left_wrist", "right_wrist")  
-RESOLUTION = 256
 """
     (Hongrui's comment)
     MuJoCo always runs at a fixed 500 Hz (timestep 0.002 s). 
     The control frequency decides how many of those physics steps one env.step(action) covers.
-    the training data was recorded at 20 fps
+    It is the fps the training data was rendered at.
 """
-CONTROL_FREQUENCY = 20  
+ACTION_MODES = ("joint_absolute", "joint_delta", "ee_absolute", "ee_delta")
 # robot.qpos = [left arm 7, left fingers 2, right arm 7, right fingers 2]
 ARM_QPOS = np.r_[0:7, 9:16]
-# indicies for two eulers angles in the state/action
-ROT_SLICES = (slice(3, 6), slice(9, 12))
-# Must match WRAP_LOW in Molmoact2_RoboEval/scripts/roboeval_dataset_generation/compute_ee_poses.py:
-# index into the 14-D EE vector -> lower bound of its training-data euler range [low, low + 2pi).
-WRAP_LOW = {3: 0.0, 9: 0.0, 5: -5.1, 11: -5.1}
 
 
 def encode(arr: np.ndarray) -> dict:
@@ -82,32 +76,40 @@ def start_policy_server(cfg: dict) -> tuple[subprocess.Popen, object]:
             time.sleep(5)
 
 
-def make_env(variant: str, camera_pos: dict):
+def dataset_io(dataset_root: Path) -> dict:
+    """Action mode, fps and cameras ({name: {resolution, pos, quat}}) the training data was rendered with."""
+    render_cfg = dataset_root / "meta" / "roboeval_render.yaml"
+    render = yaml.safe_load(render_cfg.read_text())
+    if render["action_mode"] not in ACTION_MODES:
+        raise ValueError(f"Unknown action_mode {render['action_mode']!r} in {render_cfg}")
+    return {k: render[k] for k in ("action_mode", "fps", "cameras")}
+
+
+def make_env(variant: str, io: dict):
     env_cls = find_class_in_module(roboeval.envs, variant)
     if env_cls is None:
         raise ValueError(f"Unknown RoboEval task variant {variant!r}")
+    mode = io["action_mode"]
     return env_cls(
-        action_mode=JointPositionActionMode(absolute=True, ee=True, floating_base=True, floating_dofs=[]),
+        action_mode=JointPositionActionMode(absolute=not mode.endswith("delta"), ee=not mode.startswith("joint"),
+                                            floating_base=True, floating_dofs=[]),
         observation_config=ObservationConfig(
-            cameras=[CameraConfig(name=c, rgb=True, depth=False, resolution=(RESOLUTION, RESOLUTION),
-                                  pos=camera_pos.get(c)) for c in CAMERAS]
+            cameras=[CameraConfig(name=c, rgb=True, depth=False, resolution=tuple(cam["resolution"]),
+                                  pos=cam.get("pos"), quat=cam.get("quat")) for c, cam in io["cameras"].items()]
         ),
         render_mode=None,
         robot_cls=BimanualPanda,
-        control_frequency=CONTROL_FREQUENCY,
+        control_frequency=io["fps"],
     )
 
 
-def ee_state(env) -> np.ndarray:
-    """Current 14-D absolute EE state, in the same convention as the training data."""
+def policy_state(env, mode: str) -> np.ndarray:
+    """Current state, in the same convention as the training data."""
     robot = env.robot
-    state = np.concatenate([robot.forward_kinematics(robot.qpos[ARM_QPOS]), robot.qpos_grippers]).astype(np.float64)
-    for rot in ROT_SLICES:  # FK rotation vector -> the xyz euler angles the policy was trained on
-        state[rot] = R.from_rotvec(state[rot]).as_euler("xyz")
-    state = state.astype(np.float32)
-    for d, low in WRAP_LOW.items():
-        state[d] = np.mod(state[d] - low, 2 * np.pi) + low
-    return state
+    arm = robot.qpos[ARM_QPOS]
+    if not mode.startswith("joint"):
+        arm = robot.forward_kinematics(arm)
+    return np.concatenate([arm, robot.qpos_grippers]).astype(np.float32)
 
 
 def family_of(variant: str) -> str:
@@ -127,22 +129,23 @@ def to_json(value):
     return value
 
 
-def run_episode(env, conn, task: str, seed: int, max_steps: int, record: bool) -> tuple[dict, list]:
+def run_episode(env, conn, io: dict, task: str, seed: int, max_steps: int, record: bool) -> tuple[dict, list]:
+    mode, cameras = io["action_mode"], list(io["cameras"])
     obs, info = env.reset(seed=seed)
     conn.send({"cmd": "reset"})
     conn.recv()
     frames, success, steps = [], False, 0
     for steps in range(1, max_steps + 1):
-        images = {c: obs[f"rgb_{c}"] for c in CAMERAS}  # uint8 CHW
+        images = {c: obs[f"rgb_{c}"] for c in cameras}  # uint8 CHW
         if record:
-            frames.append(np.concatenate([np.moveaxis(images[c], 0, -1) for c in CAMERAS], axis=1))
+            frames.append(np.concatenate([np.moveaxis(images[c], 0, -1) for c in cameras], axis=1))
         conn.send({"cmd": "act", "images": {c: encode(i) for c, i in images.items()},
-                   "state": encode(ee_state(env)), "task": task})
+                   "state": encode(policy_state(env, mode)), "task": task})
         action = decode(conn.recv()["action"]).astype(np.float64)
         if not np.isfinite(action).all():
             raise RuntimeError(f"Non-finite action from policy: {action}")
-        for rot in ROT_SLICES:  # policy's xyz euler angles -> the rotation vector RoboEval's EE action mode expects
-            action[rot] = R.from_euler("xyz", action[rot]).as_rotvec()
+        if action.shape != env.action_space.shape:
+            raise RuntimeError(f"Policy action shape {action.shape} != env action space {env.action_space.shape}")
         action = np.clip(action, env.action_space.low, env.action_space.high)  # e.g. gripper slightly < 0
         obs, reward, terminated, truncated, info = env.step(action)
         if env.success:
@@ -190,7 +193,8 @@ def main() -> None:
     task_of = {s["variant"]: s["task"] for s in sources}
     variants = cfg.get("tasks") or sorted(task_of) # if cfg tasks is empty, use sorted(task_of)
     max_steps = int(np.ceil(cfg["max_steps_factor"] * max(s["length"] for s in sources)))
-    camera_pos = cfg.get("cameras")
+    io = dataset_io(Path(cfg["dataset_root"]))
+    print(f"action_mode={io['action_mode']}, fps={io['fps']}, cameras={list(io['cameras'])}", flush=True)
 
     episodes_path = out_dir / "episodes.jsonl"
     done = [json.loads(l) for l in episodes_path.read_text().splitlines()] if episodes_path.exists() else []
@@ -202,7 +206,7 @@ def main() -> None:
             todo = [i for i in range(cfg["episodes_per_task"]) if (variant, i) not in finished]
             if not todo:
                 continue
-            env = make_env(variant, camera_pos)
+            env = make_env(variant, io)
             """
                 (Hongrui's comment)
                 the smallest demo seed is 2,621,411
@@ -213,7 +217,7 @@ def main() -> None:
                 seed = cfg["seed"] + i 
                 record = i < cfg["videos_per_task"]
                 t0 = time.time()
-                result, frames = run_episode(env, conn, task_of[variant], seed, max_steps, record)
+                result, frames = run_episode(env, conn, io, task_of[variant], seed, max_steps, record)
                 result = {"variant": variant, "episode": i, "seed": seed, "max_steps": max_steps,
                           "seconds": round(time.time() - t0, 1), **result}
                 with episodes_path.open("a") as f:
@@ -222,7 +226,7 @@ def main() -> None:
                 if record:
                     video_dir = out_dir / "videos" / variant
                     video_dir.mkdir(parents=True, exist_ok=True)
-                    imageio.mimsave(video_dir / f"ep{i:02d}.mp4", frames, fps=CONTROL_FREQUENCY)
+                    imageio.mimsave(video_dir / f"ep{i:02d}.mp4", frames, fps=io["fps"])
                 print(f"[{variant} ep {i}] success={result['success']} steps={result['steps']}/{max_steps} "
                       f"({result['seconds']} s)", flush=True)
             env.close()

@@ -43,7 +43,7 @@ def load_policy(checkpoint: str, dataset_root: str):
     cfg = PreTrainedConfig.from_pretrained(pretrained)
     cfg.pretrained_path = pretrained
     cfg.inference_action_mode = "continuous"
-    meta = LeRobotDatasetMetadata("roboeval_lerobot_ee", root=dataset_root)
+    meta = LeRobotDatasetMetadata("roboeval_lerobot", root=dataset_root)
     policy = make_policy(cfg=cfg, ds_meta=meta)
     policy.eval()
     preprocessor, postprocessor = make_pre_post_processors(

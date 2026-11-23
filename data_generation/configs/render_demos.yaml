@@ -3,7 +3,7 @@
 # success_demo.jsonl written by eval_demos.py: only these demos are rendered.
 success_demos: /home/hongrui/codes/RoboEval/data_generation/demo_eval/success_demo.jsonl
 # One .npz per episode, plus render_log.jsonl and a copy of this config.
-output_dir: /home/hongrui/.cache/roboeval_render/joint_absolute
+output_dir: /home/hongrui/.cache/roboeval_render/ee_absolute
 
 workers: 16
 fps: 20                     # frame rate of the rendered episodes; must divide 500
@@ -17,7 +17,7 @@ demos_per_variant: null     # pilot runs: render only the first N demos of each 
 # Gripper commands are absolute in every mode (0 = open, 1 = closed).
 # The state follows the action space: current joint angles for joint_* modes, current EE pose
 # (same [x, y, z, rotation vector] representation) for ee_* modes, each followed by the 2 gripper openings.
-action_mode: joint_absolute
+action_mode: ee_absolute
 
 # Drop frames before the demo's motion start (motion_start_step from eval_demos.py). Every step is
 # still simulated; only the idle frames are not saved.
