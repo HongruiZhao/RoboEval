@@ -79,7 +79,13 @@ class LiftPot(RoboEvalEnv, ABC, MetricRolloutEval):
         theta = np.arccos(np.clip(np.dot(kitchenpot_up, up), -1.0, 1.0))
         if np.abs(phi - np.pi / 2) > SUCCESS_ROT or (theta > np.pi / 2):
             self._success_check = False
-            
+
+        # Both grippers must be holding the pot (by its handles) when it is lifted.
+        grasping_left = self.robot.is_gripper_holding_object(self.kitchenpot, HandSide.LEFT)
+        grasping_right = self.robot.is_gripper_holding_object(self.kitchenpot, HandSide.RIGHT)
+        if not (grasping_left and grasping_right):
+            self._success_check = False
+
             
         # ———————————– distance checking ——————————————
         z_now = self.kitchenpot.body.get_position()[2]
@@ -88,16 +94,13 @@ class LiftPot(RoboEvalEnv, ABC, MetricRolloutEval):
         right_gripper_dist = distance(self.robot.grippers[HandSide.RIGHT].body, self.kitchenpot.body)
         
         # ———————————— stage monitoring ————————————————
-        grasping = all(self.robot.is_gripper_holding_object(self.kitchenpot, side) for side in self.robot.grippers)
-        grasping_left = self.robot.is_gripper_holding_object(self.kitchenpot, HandSide.LEFT) 
-        grasping_right = self.robot.is_gripper_holding_object(self.kitchenpot, HandSide.RIGHT) 
         lift_pot = pos[2] > SUCCESS_HEIGHT
         pot_rot = np.abs(phi - np.pi / 2) < SUCCESS_ROT or (theta < np.pi / 2)
         
         if grasping_left: self._metric_stage(1)  
         if grasping_right: self._metric_stage(2)
         if lift_pot: self._metric_stage(3)
-        if pot_rot and lift_pot and grasping: self._metric_stage(4)
+        if pot_rot and lift_pot and grasping_left and grasping_right: self._metric_stage(4)
 
         self._final_metrics = self._metric_finalize(
             success_flag=self._success_check,
